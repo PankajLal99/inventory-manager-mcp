@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inventory-manager-mcp"
+version = "0.1.0"
+description = "IntraFlow integration for Inventory Manager"
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.23,<2",
+    "httpx>=0.27,<1",
+    "PyJWT>=2.10,<3",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=8,<10", "pytest-asyncio>=0.24,<2"]
+
+[project.scripts]
+inventory-manager-mcp = "inventory_mcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
