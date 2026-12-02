@@ -57,8 +57,12 @@ Set environment variables through your deployment secret manager:
 | `MCP_CONTEXT_ISSUER` | yes | Expected JWT `iss`. |
 | `MCP_CONTEXT_AUDIENCE` | yes | Expected JWT `aud`. |
 | `INVENTORY_BASE_URL` | yes | Inventory API base including `/api/v1`; HTTPS required except HTTP loopback. |
-| `INVENTORY_TOKEN` | yes | Inventory Manager JWT access token, securely provisioned/rotated by the operator. |
-| `SALARY_TOKEN` | for attendance | Salary Book JWT access token with required SalaryBook access, separately provisioned/rotated. |
+| `INVENTORY_LOOPBACK_FORWARDED_HTTPS` | no | For a trusted local Gunicorn listener only, `true` sends `X-Forwarded-Proto: https`; requires an HTTP literal loopback URL. Default `false`. |
+| `INVENTORY_MCP_SERVICE_KEY` | one authentication mode | API-side MCP service key. Use instead of the JWT or username/password modes. |
+| `INVENTORY_TOKEN` | one authentication mode | Inventory Manager JWT access token, securely provisioned/rotated by the operator. |
+| `INVENTORY_SERVICE_USERNAME` | service-account mode | Username of a dedicated Inventory Manager service account. |
+| `INVENTORY_SERVICE_PASSWORD` | service-account mode | Password for that account, supplied by a secret manager. Both service-account variables are required together. |
+| `SALARY_TOKEN` | optional | Separate Salary Book JWT; overrides the other mode for Salary Book calls. Required for attendance in static-token mode. |
 | `MCP_STATE_DB` | yes | Persistent SQLite file path; parent directory must exist and be private. |
 | `MCP_HOST` | no | Bind address; default `127.0.0.1`. |
 | `MCP_PORT` | no | Port; default `8090`. |
@@ -71,8 +75,88 @@ Set environment variables through your deployment secret manager:
 MCP endpoint: `http://127.0.0.1:8090/mcp` locally. Send
 `Authorization: Bearer <IntraFlow context JWT>` on **every** HTTP request,
 including initialization and tool discovery. The server uses stateless Streamable
-HTTP with JSON responses. Terminate TLS at the trusted proxy. Upstream JWTs are not
-refreshed automatically; expired/invalid tokens produce explicit upstream errors.
+HTTP with JSON responses. Terminate TLS at the trusted proxy. With static tokens,
+the operator must rotate them. Expired/invalid tokens produce explicit upstream
+errors.
+
+### API service-key authentication (no login)
+
+Deploy the Inventory Manager API with its MCP service authentication configured
+first; see the backend's MCP service authentication documentation for account
+setup, generation, rotation, scope and security limitations. Set
+`INVENTORY_BASE_URL=https://mtims-api.intratechnosolutions.com/api/v1` and
+provide `INVENTORY_MCP_SERVICE_KEY` via a secret manager. Leave
+`INVENTORY_TOKEN` and `INVENTORY_SERVICE_USERNAME`/`INVENTORY_SERVICE_PASSWORD`
+unset. The MCP sends `Authorization: MCP <service-key>` over HTTPS; it does not
+log in or request/refresh JWTs. A separately configured `SALARY_TOKEN` takes
+precedence for Salary Book calls. Otherwise, grant `SalaryBook` access to the
+dedicated backend user if attendance and advances are required.
+
+The key authorizes the MCP server to the API, not an individual WhatsApp user.
+Keep the API and key private; signed IntraFlow identity is still required on
+every MCP request. API-level route restrictions do not enforce per-customer
+ownership or user confirmation, so direct key holders can bypass those MCP
+checks. No live service or account is provisioned automatically.
+
+On the same host as a Gunicorn listener protected from external access, a direct
+loopback URL such as `http://127.0.0.1:8001/api/v1` can avoid an external
+proxy. If Django enforces HTTPS redirects and trusts `X-Forwarded-Proto`, set
+`INVENTORY_LOOPBACK_FORWARDED_HTTPS=true`. The header asserts the proxy scheme;
+the loopback connection itself is **not encrypted**. Never use this option for
+remote traffic. Containers need appropriate host networking to reach that
+listener.
+
+The backend can optionally enable an administrative service key. This bypasses
+its normal endpoint and cart restrictions and permits destructive operations
+and sensitive reads. It does not expand the MCP tool list or replace IntraFlow
+identity verification. See the backend setup guide and restrict the key to
+trusted server-to-server use.
+
+### Username/password authentication (alternative)
+
+For unattended access to `https://mtims-api.intratechnosolutions.com/`, set
+`INVENTORY_BASE_URL=https://mtims-api.intratechnosolutions.com/api/v1` and provide
+`INVENTORY_SERVICE_USERNAME` and `INVENTORY_SERVICE_PASSWORD` through a secret
+manager. Leave `INVENTORY_TOKEN` unset. The account must already exist on that
+backend. The MCP makes a programmatic request to `auth/login/` and caches its
+short-lived access token in memory; no user needs to log in interactively. It
+refreshes the token through `auth/refresh/`, and logs in again when the refresh
+token expires. Tokens are not written to the state database. A separate
+`SALARY_TOKEN`, if set, still takes precedence for Salary Book calls; otherwise
+the same service account must have the backend's `SalaryBook` access.
+
+This is **not** passwordless authentication, an IP/DNS allowlist, or an OAuth
+service principal: it uses the backend's existing username/password and JWT
+mechanism. The deployed API must expose those existing routes. Authentication
+failures are reported explicitly, and business writes are never automatically
+retried. Create a dedicated non-admin account, restrict and rotate its credentials,
+and limit network access to the MCP host. The backend currently grants many
+operations to any authenticated account, so the upstream account is **not
+read-only** merely because the MCP restricts its tools. Never expose the account
+credentials or upstream token to WhatsApp users or the model.
+
+This upstream service account does not replace the per-request signed IntraFlow
+identity described below, which remains necessary to authorize each customer or
+employee. It does not configure the DNS, server, account, or live deployment.
+
+### Docker
+
+Build with `docker build -t inventory-manager-mcp .`. Place the required settings in
+a private environment file outside the repository. Create a private host directory
+for the state database, writable by container UID 1000, and back it up regularly.
+For example:
+
+```sh
+docker run -d --name inventory-manager-mcp --restart unless-stopped \
+  --env-file /path/to/private.env \
+  -e MCP_HOST=0.0.0.0 -e MCP_PORT=8090 -e MCP_STATE_DB=/state/state.sqlite3 \
+  -p 127.0.0.1:8091:8090 \
+  -v /path/to/private-state:/state \
+  inventory-manager-mcp
+```
+
+The host port is loopback-only; configure a trusted HTTPS proxy as described above
+before accepting remote requests. Run only one instance against the state database.
 
 ## GET load limits
 
