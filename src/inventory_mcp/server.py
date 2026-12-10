@@ -232,6 +232,205 @@ def create_app(settings: Settings, transport=None):
         return await service.write_cart(who(ctx), "remove_credit_cart_item",
                                         {"cart_id": cart_id, "item_id": item_id})
 
+    # ── Operator WABA & Automation Tools (requires 'admin_waba' permission) ──
+
+    @mcp.tool(annotations=ReadOnly, structured_output=True)
+    async def list_waba_groups(ctx: Context, tag: str | None = None) -> dict[str, Any]:
+        """List WhatsApp Business Groups configured in Inventory Manager, optionally filtered by tag."""
+        return await service.list_waba_groups(who(ctx), tag)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def create_or_update_waba_group(
+        name: Search,
+        ctx: Context,
+        group_link: str = "",
+        group_jid: str = "",
+        tag: str = "general",
+        auto_send_attendance: bool = False,
+        auto_post_stock_morning: bool = False,
+        daily_stock_time: str = "10:00",
+        category_ids: list[Positive] | None = None,
+        brand_ids: list[Positive] | None = None,
+    ) -> dict[str, Any]:
+        """Create or update a WABAGroup with invite link, JID, tag, attendance flag, 10 AM stock flag, and optional categories/brands."""
+        body: dict[str, Any] = {
+            "name": name.strip(),
+            "group_link": group_link.strip(),
+            "group_jid": group_jid.strip(),
+            "tag": tag.strip() or "general",
+            "auto_send_attendance": auto_send_attendance,
+            "auto_post_stock_morning": auto_post_stock_morning,
+            "daily_stock_time": daily_stock_time,
+        }
+        if category_ids is not None:
+            body["category_ids"] = category_ids
+        if brand_ids is not None:
+            body["brand_ids"] = brand_ids
+        return await service.create_or_update_waba_group(who(ctx), body)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def link_customer_waba_group(
+        customer_id: Positive,
+        waba_group_id: Positive,
+        ctx: Context,
+        tag: str = "general",
+        notify_on_checkin: bool = False,
+        notify_on_invoice: bool = False,
+        notify_on_reminder: bool = False,
+    ) -> dict[str, Any]:
+        """Link a Customer (= MT Employee) to a WABAGroup with a routing tag (attendance_checkin, credit_invoice, payment_reminder)."""
+        return await service.link_customer_waba_group(
+            who(ctx),
+            {
+                "customer_id": customer_id,
+                "waba_group_id": waba_group_id,
+                "tag": tag,
+                "notify_on_checkin": notify_on_checkin,
+                "notify_on_invoice": notify_on_invoice,
+                "notify_on_reminder": notify_on_reminder,
+            },
+        )
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def link_catalog_waba_group(
+        waba_group_id: Positive,
+        ctx: Context,
+        category_ids: list[Positive] | None = None,
+        brand_ids: list[Positive] | None = None,
+        auto_post_stock_morning: bool = True,
+        mode: Literal["add", "replace"] = "add",
+    ) -> dict[str, Any]:
+        """Link Categories and/or Brands to a WABAGroup for 10:00 AM daily stock broadcasts."""
+        return await service.link_catalog_waba_group(
+            who(ctx),
+            {
+                "waba_group_id": waba_group_id,
+                "category_ids": category_ids or [],
+                "brand_ids": brand_ids or [],
+                "auto_post_stock_morning": auto_post_stock_morning,
+                "mode": mode,
+            },
+        )
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def sync_mt_employees(ctx: Context, apply_sync: bool = True) -> dict[str, Any]:
+        """Inspect or synchronize the 1:1 relation between MTSHOP Customers and Salary Book Employees."""
+        return await service.sync_mt_employees(who(ctx), apply_sync=apply_sync)
+
+    @mcp.tool(annotations=ReadOnly, structured_output=True)
+    async def list_categories_and_brands(ctx: Context) -> dict[str, Any]:
+        """List all product Categories and Brands with their linked WABAGroup IDs."""
+        return await service.list_categories_and_brands(who(ctx))
+
+    @mcp.tool(annotations=ReadOnly, structured_output=True)
+    async def search_customers(
+        search: Search,
+        ctx: Context,
+        customer_group: Positive | None = None,
+    ) -> dict[str, Any]:
+        """Search Customers (including linked Salary Book employee IDs and WABAGroup bindings)."""
+        return await service.search_customers(who(ctx), search.strip(), customer_group)
+
+    @mcp.tool(annotations=ReadOnly, structured_output=True)
+    async def get_stock_update_preview(
+        ctx: Context,
+        waba_group_id: Positive | None = None,
+        category_id: Positive | None = None,
+        brand_id: Positive | None = None,
+    ) -> dict[str, Any]:
+        """Preview the formatted 10:00 AM WhatsApp stock update for a WABAGroup, Category, or Brand."""
+        return await service.get_stock_update_preview(who(ctx), waba_group_id, category_id, brand_id)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def dispatch_morning_stock_updates(
+        ctx: Context,
+        waba_group_id: Positive | None = None,
+        category_id: Positive | None = None,
+        brand_id: Positive | None = None,
+        only_due_morning: bool = False,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Dispatch morning stock updates for linked Categories/Brands to their WABAGroups via IntraFlow."""
+        return await service.dispatch_morning_stock_updates(
+            who(ctx),
+            {
+                "waba_group_id": waba_group_id,
+                "category_id": category_id,
+                "brand_id": brand_id,
+                "only_due_morning": only_due_morning,
+                "dry_run": dry_run,
+            },
+        )
+
+    @mcp.tool(annotations=ReadOnly, structured_output=True)
+    async def list_due_payment_reminders(
+        ctx: Context,
+        due_up_to: str | None = None,
+        include_settled: bool = False,
+    ) -> dict[str, Any]:
+        """List unsettled customer payment reminders (optionally filtered up to YYYY-MM-DD)."""
+        return await service.list_due_payment_reminders(who(ctx), due_up_to, include_settled)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def create_payment_reminder(
+        customer_id: Positive,
+        due_date: str,
+        due_amount: str,
+        ctx: Context,
+        send_whatsapp: bool = True,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Create a customer payment reminder and optionally send it immediately to their WABA group / WhatsApp."""
+        return await service.create_payment_reminder(
+            who(ctx),
+            {
+                "customer_id": customer_id,
+                "due_date": due_date,
+                "due_amount": due_amount,
+                "send_whatsapp": send_whatsapp,
+                "dry_run": dry_run,
+            },
+        )
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def send_payment_reminder(
+        reminder_id: Positive,
+        ctx: Context,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Send an existing payment reminder to the customer's WABA group or WhatsApp number."""
+        return await service.send_payment_reminder(who(ctx), reminder_id, dry_run=dry_run)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def notify_attendance_checkin(
+        employee_id: Positive,
+        ctx: Context,
+        event_type: Literal["checkin", "checkout"] = "checkin",
+        date_iso: str | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Send an attendance check-in or check-out notification to the employee/customer's tagged WABA group."""
+        body: dict[str, Any] = {"employee_id": employee_id, "event_type": event_type, "dry_run": dry_run}
+        if date_iso:
+            body["date"] = date_iso
+        return await service.notify_attendance_checkin(who(ctx), body)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def send_credit_invoice_image_to_group(
+        invoice_id: Positive,
+        ctx: Context,
+        waba_group_id: Positive | None = None,
+        dry_run: bool = False,
+    ) -> dict[str, Any]:
+        """Re-send a credit invoice's stored Photo (the exact image the UI Photo button makes) to the customer's WABAGroup.
+
+        The image is generated in the browser, never by the server: if the invoice has no stored Photo yet this
+        returns a clear error asking staff to tap "Send to Group" on the invoice (or create it from Credit POS) once.
+        """
+        return await service.send_credit_invoice_image_to_group(
+            who(ctx), invoice_id, waba_group_id=waba_group_id, dry_run=dry_run
+        )
+
     return AuthenticatedApp(mcp.streamable_http_app(), settings)
 
 

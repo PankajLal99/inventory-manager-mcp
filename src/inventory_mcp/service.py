@@ -69,10 +69,40 @@ class Service:
 
     async def search_products(self, identity, search, limit):
         require(identity, "products")
-        data = await self.client.request("GET", "credit/products/search/", params={"search": search, "limit": limit})
-        if not isinstance(data, list):
-            raise ValueError("Unexpected product search response")
-        return [project(r, ("id", "name", "sku", "source", "catalog_product_id", "credit_product_id")) for r in data]
+        import asyncio
+        fields = (
+            "id", "name", "sku", "source", "catalog_product_id", "credit_product_id",
+            "category_name", "brand_name", "stock_quantity", "available_quantity", "selling_price",
+        )
+        cat_res, cred_res = await asyncio.gather(
+            self.client.request("GET", "search/", params={"q": search, "type": "product", "product_limit": limit}),
+            self.client.request("GET", "credit/products/search/", params={"search": search, "limit": limit}),
+            return_exceptions=True,
+        )
+        merged = []
+        seen = set()
+        if isinstance(cat_res, dict) and isinstance(cat_res.get("products"), list):
+            for r in cat_res["products"]:
+                if not isinstance(r, dict) or not r.get("id"):
+                    continue
+                row = {**r, "source": "catalog", "catalog_product_id": r["id"], "credit_product_id": None}
+                key = ("catalog", r["id"])
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(project(row, fields))
+        if isinstance(cred_res, list):
+            for r in cred_res:
+                if not isinstance(r, dict):
+                    continue
+                src_k = r.get("source") or "catalog"
+                pid = r.get("id") or r.get("catalog_product_id") or r.get("credit_product_id")
+                key = (src_k, pid)
+                if key not in seen:
+                    seen.add(key)
+                    merged.append(project(r, fields))
+        if not merged and isinstance(cat_res, Exception) and isinstance(cred_res, Exception):
+            raise cat_res
+        return merged[:limit]
 
     async def product(self, identity, product_id):
         require(identity, "products")
@@ -300,4 +330,144 @@ class Service:
                 f"Cart operation may be partial or uncertain (action_id={action_id}, cart_id={cart_id}); "
                 "do not retry with a new action ID; operator reconciliation is required"
             ) from exc
+
+    # ── Operator WABA & Workflow Automation (strictly gated by 'admin_waba') ──
+
+    @staticmethod
+    def _require_admin_waba(identity):
+        require(identity, "admin_waba", customer=False)
+
+    async def list_waba_groups(self, identity, tag: str | None = None):
+        self._require_admin_waba(identity)
+        params = {"tag": tag} if tag else None
+        return await self.client.request("GET", "waba/groups/", params=params)
+
+    async def create_or_update_waba_group(self, identity, payload: dict):
+        self._require_admin_waba(identity)
+        return await self.client.request("POST", "waba/groups/", body=payload)
+
+    async def link_customer_waba_group(self, identity, payload: dict):
+        self._require_admin_waba(identity)
+        return await self.client.request("POST", "waba/customer-groups/", body=payload)
+
+    async def link_catalog_waba_group(self, identity, payload: dict):
+        self._require_admin_waba(identity)
+        return await self.client.request("POST", "waba/catalog-links/", body=payload)
+
+    async def sync_mt_employees(self, identity, apply_sync: bool = True):
+        self._require_admin_waba(identity)
+        method = "POST" if apply_sync else "GET"
+        return await self.client.request(method, "waba/sync-mt-employees/", body={} if apply_sync else None)
+
+    async def list_categories_and_brands(self, identity):
+        self._require_admin_waba(identity)
+        cats = await self.client.request("GET", "categories/")
+        brands = await self.client.request("GET", "brands/")
+        cat_rows = cats.get("results", cats) if isinstance(cats, dict) else cats
+        brand_rows = brands.get("results", brands) if isinstance(brands, dict) else brands
+        return {
+            "categories": [
+                project(c, ("id", "name", "is_active", "waba_group_ids"))
+                for c in (cat_rows or [])
+                if isinstance(c, dict)
+            ],
+            "brands": [
+                project(b, ("id", "name", "is_active", "waba_group_ids"))
+                for b in (brand_rows or [])
+                if isinstance(b, dict)
+            ],
+        }
+
+    async def search_customers(self, identity, search: str, customer_group: int | None = None):
+        self._require_admin_waba(identity)
+        params: dict = {"search": search}
+        if customer_group:
+            params["customer_group"] = customer_group
+        rows = await self.client.request("GET", "customers/", params=params)
+        items = rows.get("results", rows) if isinstance(rows, dict) else rows
+        return {
+            "count": len(items or []),
+            "results": [
+                project(
+                    c,
+                    (
+                        "id",
+                        "name",
+                        "phone",
+                        "customer_group",
+                        "customer_group_name",
+                        "credit_balance",
+                        "salary_book_employee_id",
+                        "salary_book_employee_code",
+                        "waba_group_links",
+                    ),
+                )
+                for c in (items or [])
+                if isinstance(c, dict)
+            ],
+        }
+
+    async def get_stock_update_preview(
+        self,
+        identity,
+        waba_group_id: int | None = None,
+        category_id: int | None = None,
+        brand_id: int | None = None,
+    ):
+        self._require_admin_waba(identity)
+        params = {
+            k: v
+            for k, v in {
+                "waba_group_id": waba_group_id,
+                "category_id": category_id,
+                "brand_id": brand_id,
+            }.items()
+            if v is not None
+        }
+        return await self.client.request("GET", "waba/stock-updates/dispatch/", params=params)
+
+    async def dispatch_morning_stock_updates(self, identity, payload: dict):
+        self._require_admin_waba(identity)
+        return await self.client.request("POST", "waba/stock-updates/dispatch/", body=payload)
+
+    async def list_due_payment_reminders(
+        self,
+        identity,
+        due_up_to: str | None = None,
+        include_settled: bool = False,
+    ):
+        self._require_admin_waba(identity)
+        params = {"include_settled": "true" if include_settled else "false"}
+        if due_up_to:
+            params["due_up_to"] = due_up_to
+        return await self.client.request("GET", "waba/payment-reminders/", params=params)
+
+    async def create_payment_reminder(self, identity, payload: dict):
+        self._require_admin_waba(identity)
+        return await self.client.request("POST", "waba/payment-reminders/", body=payload)
+
+    async def send_payment_reminder(self, identity, reminder_id: int, dry_run: bool = False):
+        self._require_admin_waba(identity)
+        return await self.client.request(
+            "POST", f"waba/payment-reminders/{reminder_id}/send/", body={"dry_run": dry_run}
+        )
+
+    async def notify_attendance_checkin(self, identity, payload: dict):
+        self._require_admin_waba(identity)
+        return await self.client.request("POST", "waba/attendance/notify/", body=payload)
+
+    async def send_credit_invoice_image_to_group(
+        self,
+        identity,
+        invoice_id: int,
+        waba_group_id: int | None = None,
+        dry_run: bool = False,
+    ):
+        self._require_admin_waba(identity)
+        body: dict = {"dry_run": dry_run, "force": True}
+        if waba_group_id is not None:
+            body["waba_group_id"] = waba_group_id
+        return await self.client.request(
+            "POST", f"waba/credit-invoices/{invoice_id}/send-to-group/", body=body
+        )
 

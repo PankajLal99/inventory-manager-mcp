@@ -43,7 +43,7 @@ class Identity(BaseModel):
     credit_customer_id: StrictInt | None = Field(default=None, gt=0)
     employee_id: StrictInt | None = Field(default=None, gt=0)
     store_id: StrictInt | None = Field(default=None, gt=0)
-    permissions: list[Literal["products", "pos", "credit", "cart", "attendance"]] = []
+    permissions: list[Literal["products", "pos", "credit", "cart", "attendance", "admin_waba"]] = []
     confirmation: Confirmation | None = None
 
 

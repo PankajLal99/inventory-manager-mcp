@@ -377,3 +377,94 @@ async def test_partial_cart_failure_cannot_be_retried(client, settings, upstream
                            "arguments_sha256": digest(change_args), "cart_revision": "a" * 64}
     blocked = await call(client, settings, "add_credit_cart_item", change_args, confirmation=change_confirmation)
     assert blocked["isError"] is True
+
+
+async def test_search_products_merges_catalog_and_credit_without_cost(upstream, tmp_path):
+    state, _ = upstream
+
+    def custom_handle(request):
+        if request.url.path.endswith("/credit/products/search/"):
+            return httpx.Response(200, json=[{
+                "id": 5, "name": "14 Pro Charger", "sku": "CHG-14", "source": "catalog",
+                "catalog_product_id": 5, "credit_product_id": None, "selling_price": "450.00", "cost": "secret",
+            }])
+        if request.url.path.endswith("/search/"):
+            return httpx.Response(200, json={
+                "products": [{
+                    "id": 99, "name": "iPhone 14 Pro Folder OLED", "sku": "IP14P-OLED",
+                    "category_name": "Folders", "brand_name": "Apple",
+                    "stock_quantity": "8", "available_quantity": "8", "selling_price": "3999.00",
+                    "purchase_price": "2100.00", "cost": "2100.00",
+                }]
+            })
+        return httpx.Response(404)
+
+    s = Settings(
+        tenant_id="shop-a", context_secret="test-key-" + "x" * 32,
+        issuer="intraflow", audience="inventory-mcp",
+        inventory_url="http://localhost:8765/api/v1",
+        inventory_token="inventory-token", salary_token="salary-token",
+        state_db=str(tmp_path / "test_search_merge.sqlite3"),
+    )
+    app = create_app(s, httpx.MockTransport(custom_handle))
+    ready, stop = asyncio.Event(), asyncio.Event()
+
+    async def lifespan():
+        async with app.app.router.lifespan_context(app.app):
+            ready.set()
+            await stop.wait()
+
+    task = asyncio.create_task(lifespan())
+    await ready.wait()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost:8090") as c:
+            res = await call(c, s, "search_products", {"search": "14 Pro", "limit": 10})
+            assert res["isError"] is False
+            rows = res["structuredContent"]["result"]
+            assert [r["name"] for r in rows] == ["iPhone 14 Pro Folder OLED", "14 Pro Charger"]
+            assert rows[0]["selling_price"] == "3999.00"
+            assert rows[0]["available_quantity"] == "8"
+            assert "cost" not in rows[0] and "purchase_price" not in rows[0]
+            assert "cost" not in rows[1]
+    finally:
+        stop.set()
+        await task
+
+
+async def test_waba_operator_tools_require_admin_waba_permission(settings):
+    def waba_handle(request):
+        if request.url.path.endswith("/waba/groups/") and request.method == "GET":
+            return httpx.Response(200, json={"count": 1, "results": [{"id": 7, "name": "MT Staff"}]})
+        if request.url.path.endswith("/waba/credit-invoices/55/send-to-group/"):
+            return httpx.Response(200, json={"invoice_id": 55, "dispatched_count": 1})
+        return httpx.Response(404)
+
+    app = create_app(settings, httpx.MockTransport(waba_handle))
+    ready, stop = asyncio.Event(), asyncio.Event()
+
+    async def lifespan():
+        async with app.app.router.lifespan_context(app.app):
+            ready.set()
+            await stop.wait()
+
+    task = asyncio.create_task(lifespan())
+    await ready.wait()
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://localhost:8090") as c:
+            denied = await call(c, settings, "list_waba_groups", {})
+            assert denied["isError"] is True
+            allowed = await call(
+                c, settings, "list_waba_groups", {}, permissions=["products", "admin_waba"]
+            )
+            assert allowed["isError"] is False
+            assert allowed["structuredContent"]["results"][0]["name"] == "MT Staff"
+
+            send_res = await call(
+                c, settings, "send_credit_invoice_image_to_group",
+                {"invoice_id": 55, "dry_run": True}, permissions=["admin_waba"]
+            )
+            assert send_res["isError"] is False
+            assert send_res["structuredContent"]["dispatched_count"] == 1
+    finally:
+        stop.set()
+        await task
