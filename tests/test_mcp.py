@@ -434,7 +434,23 @@ async def test_search_products_merges_catalog_and_credit_without_cost(upstream, 
 async def test_waba_operator_tools_require_admin_waba_permission(settings):
     def waba_handle(request):
         if request.url.path.endswith("/waba/groups/") and request.method == "GET":
-            return httpx.Response(200, json={"count": 1, "results": [{"id": 7, "name": "MT Staff"}]})
+            return httpx.Response(
+                200,
+                json={
+                    "count": 1,
+                    "results": [{"id": 7, "name": "MT Staff", "group_link": "https://wa.me/message/K2MDG2XPTTK4O1"}],
+                },
+            )
+        if request.url.path.endswith("/waba/groups/7/") and request.method == "GET":
+            return httpx.Response(
+                200,
+                json={"id": 7, "name": "MT Staff", "group_link": "https://wa.me/message/K2MDG2XPTTK4O1"},
+            )
+        if request.url.path.endswith("/waba/groups/7/") and request.method == "PATCH":
+            body = json.loads(request.content.decode())
+            return httpx.Response(200, json={"id": 7, "name": "MT Staff", **body})
+        if request.url.path.endswith("/waba/logs/") and request.method == "GET":
+            return httpx.Response(200, json={"count": 1, "results": [{"id": 91, "event_type": "attendance_checkin"}]})
         if request.url.path.endswith("/waba/credit-invoices/55/send-to-group/"):
             return httpx.Response(200, json={"invoice_id": 55, "dispatched_count": 1})
         return httpx.Response(404)
@@ -457,7 +473,28 @@ async def test_waba_operator_tools_require_admin_waba_permission(settings):
                 c, settings, "list_waba_groups", {}, permissions=["products", "admin_waba"]
             )
             assert allowed["isError"] is False
-            assert allowed["structuredContent"]["results"][0]["name"] == "MT Staff"
+            grp_row = allowed["structuredContent"]["results"][0]
+            assert grp_row["name"] == "MT Staff"
+            assert "wa.me/?text=" in grp_row["whatsapp_share_url"]
+
+            got = await call(c, settings, "get_waba_group", {"waba_group_id": 7}, permissions=["admin_waba"])
+            assert got["isError"] is False
+            assert got["structuredContent"]["group_link"] == "https://wa.me/message/K2MDG2XPTTK4O1"
+
+            upd = await call(
+                c,
+                settings,
+                "update_waba_group_link",
+                {"waba_group_id": 7, "group_link": "https://chat.whatsapp.com/OfficialMT123"},
+                permissions=["admin_waba"],
+            )
+            assert upd["isError"] is False
+            assert upd["structuredContent"]["group_link"] == "https://chat.whatsapp.com/OfficialMT123"
+            assert "OfficialMT123" in upd["structuredContent"]["whatsapp_share_url"]
+
+            logs = await call(c, settings, "list_waba_dispatch_logs", {"event_type": "attendance_checkin"}, permissions=["admin_waba"])
+            assert logs["isError"] is False
+            assert logs["structuredContent"]["count"] == 1
 
             send_res = await call(
                 c, settings, "send_credit_invoice_image_to_group",

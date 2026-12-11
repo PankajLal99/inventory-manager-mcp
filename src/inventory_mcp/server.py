@@ -236,8 +236,13 @@ def create_app(settings: Settings, transport=None):
 
     @mcp.tool(annotations=ReadOnly, structured_output=True)
     async def list_waba_groups(ctx: Context, tag: str | None = None) -> dict[str, Any]:
-        """List WhatsApp Business Groups configured in Inventory Manager, optionally filtered by tag."""
+        """List WhatsApp Business Groups configured in Inventory Manager (including group_link and whatsapp_share_url), optionally filtered by tag."""
         return await service.list_waba_groups(who(ctx), tag)
+
+    @mcp.tool(annotations=ReadOnly, structured_output=True)
+    async def get_waba_group(waba_group_id: Positive, ctx: Context) -> dict[str, Any]:
+        """Get details, invite/join link, whatsapp_share_url, and automation flags for a single WABAGroup."""
+        return await service.get_waba_group(who(ctx), waba_group_id)
 
     @mcp.tool(annotations=Write, structured_output=True)
     async def create_or_update_waba_group(
@@ -246,18 +251,22 @@ def create_app(settings: Settings, transport=None):
         group_link: str = "",
         group_jid: str = "",
         tag: str = "general",
+        description: str = "",
+        is_active: bool = True,
         auto_send_attendance: bool = False,
         auto_post_stock_morning: bool = False,
         daily_stock_time: str = "10:00",
         category_ids: list[Positive] | None = None,
         brand_ids: list[Positive] | None = None,
     ) -> dict[str, Any]:
-        """Create or update a WABAGroup with invite link, JID, tag, attendance flag, 10 AM stock flag, and optional categories/brands."""
+        """Create or update a WABAGroup with invite/join link, JID, tag, attendance flag, 10 AM stock flag, and optional categories/brands."""
         body: dict[str, Any] = {
             "name": name.strip(),
             "group_link": group_link.strip(),
             "group_jid": group_jid.strip(),
             "tag": tag.strip() or "general",
+            "description": description.strip(),
+            "is_active": is_active,
             "auto_send_attendance": auto_send_attendance,
             "auto_post_stock_morning": auto_post_stock_morning,
             "daily_stock_time": daily_stock_time,
@@ -267,6 +276,61 @@ def create_app(settings: Settings, transport=None):
         if brand_ids is not None:
             body["brand_ids"] = brand_ids
         return await service.create_or_update_waba_group(who(ctx), body)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def update_waba_group_link(
+        waba_group_id: Positive,
+        ctx: Context,
+        group_link: str | None = None,
+        group_jid: str | None = None,
+        description: str | None = None,
+        is_active: bool | None = None,
+        auto_send_attendance: bool | None = None,
+        auto_post_stock_morning: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update an existing WABAGroup's invite/join link (chat.whatsapp.com or wa.me/message), group_jid, or automation flags."""
+        body: dict[str, Any] = {}
+        if group_link is not None:
+            body["group_link"] = group_link.strip()
+        if group_jid is not None:
+            body["group_jid"] = group_jid.strip()
+        if description is not None:
+            body["description"] = description.strip()
+        if is_active is not None:
+            body["is_active"] = is_active
+        if auto_send_attendance is not None:
+            body["auto_send_attendance"] = auto_send_attendance
+        if auto_post_stock_morning is not None:
+            body["auto_post_stock_morning"] = auto_post_stock_morning
+        return await service.update_waba_group_link(who(ctx), waba_group_id, body)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def delete_waba_group(waba_group_id: Positive, ctx: Context) -> dict[str, Any]:
+        """Delete a WABAGroup by ID."""
+        return await service.delete_waba_group(who(ctx), waba_group_id)
+
+    @mcp.tool(annotations=ReadOnly, structured_output=True)
+    async def list_customer_waba_group_links(
+        ctx: Context,
+        customer_id: Positive | None = None,
+        waba_group_id: Positive | None = None,
+        tag: str | None = None,
+    ) -> dict[str, Any]:
+        """List Customer <-> WABAGroup bindings (attendance_checkin, credit_invoice, payment_reminder)."""
+        return await service.list_customer_waba_group_links(who(ctx), customer_id, waba_group_id, tag)
+
+    @mcp.tool(annotations=Write, structured_output=True)
+    async def unlink_customer_waba_group(link_id: Positive, ctx: Context) -> dict[str, Any]:
+        """Remove a Customer <-> WABAGroup binding by link_id."""
+        return await service.unlink_customer_waba_group(who(ctx), link_id)
+
+    @mcp.tool(annotations=ReadOnly, structured_output=True)
+    async def list_waba_dispatch_logs(
+        ctx: Context,
+        event_type: str | None = None,
+    ) -> dict[str, Any]:
+        """List recent WABA group & WhatsApp dispatch logs (attendance_checkin, attendance_checkout, credit_invoice_image, stock_update, payment_reminder)."""
+        return await service.list_waba_dispatch_logs(who(ctx), event_type)
 
     @mcp.tool(annotations=Write, structured_output=True)
     async def link_customer_waba_group(

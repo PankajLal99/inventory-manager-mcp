@@ -337,14 +337,81 @@ class Service:
     def _require_admin_waba(identity):
         require(identity, "admin_waba", customer=False)
 
+    @staticmethod
+    def _enrich_group_share_url(row: dict) -> dict:
+        from urllib.parse import quote
+
+        if not isinstance(row, dict):
+            return row
+        out = dict(row)
+        link = str(out.get("group_link") or "").strip()
+        name = str(out.get("name") or "WhatsApp Group").strip()
+        out["whatsapp_share_url"] = (
+            f"https://wa.me/?text={quote(f'Join *{name}* on WhatsApp: {link}')}"
+            if link
+            else ""
+        )
+        return out
+
     async def list_waba_groups(self, identity, tag: str | None = None):
         self._require_admin_waba(identity)
         params = {"tag": tag} if tag else None
-        return await self.client.request("GET", "waba/groups/", params=params)
+        resp = await self.client.request("GET", "waba/groups/", params=params)
+        if isinstance(resp, dict) and isinstance(resp.get("results"), list):
+            return {
+                **resp,
+                "results": [self._enrich_group_share_url(g) for g in resp["results"]],
+            }
+        return resp
+
+    async def get_waba_group(self, identity, waba_group_id: int):
+        self._require_admin_waba(identity)
+        resp = await self.client.request("GET", f"waba/groups/{waba_group_id}/")
+        return self._enrich_group_share_url(resp) if isinstance(resp, dict) else resp
 
     async def create_or_update_waba_group(self, identity, payload: dict):
         self._require_admin_waba(identity)
-        return await self.client.request("POST", "waba/groups/", body=payload)
+        resp = await self.client.request("POST", "waba/groups/", body=payload)
+        return self._enrich_group_share_url(resp) if isinstance(resp, dict) else resp
+
+    async def update_waba_group_link(self, identity, waba_group_id: int, payload: dict):
+        self._require_admin_waba(identity)
+        resp = await self.client.request("PATCH", f"waba/groups/{waba_group_id}/", body=payload)
+        return self._enrich_group_share_url(resp) if isinstance(resp, dict) else resp
+
+    async def delete_waba_group(self, identity, waba_group_id: int):
+        self._require_admin_waba(identity)
+        await self.client.request("DELETE", f"waba/groups/{waba_group_id}/")
+        return {"deleted": True, "waba_group_id": waba_group_id}
+
+    async def list_customer_waba_group_links(
+        self,
+        identity,
+        customer_id: int | None = None,
+        waba_group_id: int | None = None,
+        tag: str | None = None,
+    ):
+        self._require_admin_waba(identity)
+        params = {
+            k: v
+            for k, v in {
+                "customer_id": customer_id,
+                "waba_group_id": waba_group_id,
+                "tag": tag,
+            }.items()
+            if v is not None
+        }
+        return await self.client.request("GET", "waba/customer-groups/", params=params or None)
+
+    async def unlink_customer_waba_group(self, identity, link_id: int):
+        self._require_admin_waba(identity)
+        await self.client.request("DELETE", "waba/customer-groups/", params={"id": link_id})
+        return {"deleted": True, "link_id": link_id}
+
+    async def list_waba_dispatch_logs(self, identity, event_type: str | None = None):
+        self._require_admin_waba(identity)
+        params = {"event_type": event_type} if event_type else None
+        return await self.client.request("GET", "waba/logs/", params=params)
 
     async def link_customer_waba_group(self, identity, payload: dict):
         self._require_admin_waba(identity)
